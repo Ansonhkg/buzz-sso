@@ -1,0 +1,8 @@
+/target
+**/*.rs.bk
+.DS_Store
+.env
+*.db
+*.db-*
+buzz-sso.db
+node_state/

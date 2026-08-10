@@ -1,0 +1,29 @@
+# Optional Keycloak for real OIDC (not required for unit tests or demo mode).
+#
+#   docker compose up -d
+#   open http://127.0.0.1:8180  (admin/admin)
+#
+# Then create realm `buzz-sso`, client `buzz-sso-poc`, and point the server at:
+#   BUZZ_SSO_ISSUER=http://127.0.0.1:8180/realms/buzz-sso
+#   BUZZ_SSO_AUDIENCE=buzz-sso-poc
+#   BUZZ_SSO_DEMO=false
+
+services:
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.0
+    container_name: buzz-sso-keycloak
+    command: start-dev --http-port=8080 --import-realm
+    environment:
+      KEYCLOAK_ADMIN: admin
+      KEYCLOAK_ADMIN_PASSWORD: admin
+      KC_HTTP_PORT: 8080
+    ports:
+      - "127.0.0.1:8180:8080"
+    volumes:
+      - ./docker/keycloak-realm.json:/opt/keycloak/data/import/realm.json:ro
+    healthcheck:
+      test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/8080"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
