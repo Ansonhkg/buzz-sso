@@ -138,7 +138,7 @@ PRIMARY KEY (community_id, provider, subject)
 
 ```mermaid
 flowchart TB
-    subgraph workspace["~/Projects/buzz-sso"]
+    subgraph workspace["~/Projects/buzz-fork/buzz-sso"]
         CORE["buzz-sso-core<br/>library package"]
         SRV["buzz-sso-server<br/>Axum HTTP"]
         CLI["buzz-sso-cli<br/>poc client"]
@@ -166,7 +166,7 @@ flowchart TB
 ## Quick proof (no Docker)
 
 ```bash
-cd ~/Projects/buzz-sso
+cd ~/Projects/buzz-fork/buzz-sso
 
 # unit tests (local RSA JWT, in-memory SQLite)
 cargo test -p buzz-sso-core
