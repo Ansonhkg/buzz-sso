@@ -237,21 +237,181 @@ or curl + a signed event.
 
 ---
 
-## What this maps to in Buzz later
+## Integrating into Buzz
 
-| Here | Buzz home |
-|------|-----------|
-| `oidc` module | New thin crate or `buzz-auth` |
-| `bind` ticket + event | Relay HTTP + kind (or extend binding) |
-| `identity_links` | Migration (generalize `okta_user_id`) |
-| `nip42` | Existing `buzz-auth` NIP-42 (keep as-is) |
-| demo mint | Delete; use real Google/Keycloak only |
+Yes — this repo is meant as a **portable design + library sketch** for Buzz, not a
+permanent side product. The rule stays the same in production:
 
-**Do not** replace NIP-42 with OIDC sessions. Port only: verify → bind → store.
+> OIDC proves the human once. **NIP-42 / NIP-98 + Nostr keys** remain the only
+> way to talk to the relay.
+
+### Mapping (POC → Buzz monorepo)
+
+| This package | Buzz home | Notes |
+|--------------|-----------|--------|
+| `buzz-sso-core::oidc` | New `buzz-oidc` crate **or** module under `buzz-auth` | JWKS cache, claim checks; host-scoped config |
+| `buzz-sso-core::bind` | Relay HTTP + signed bind event | Prefer a real kind in `buzz-core/src/kind.rs` (or extend identity-binding) |
+| `buzz-sso-core::store` | `buzz-db` + migration | Generalize unused `users.okta_user_id` → `identity_links` |
+| `buzz-sso-core::nip42` | **Already exists** in `buzz-auth` | Do **not** reimplement; delete POC copy on merge |
+| `buzz-sso-server` routes | `buzz-relay` HTTP surface | Host = community (same tenant rule as everything else) |
+| `buzz-sso-cli` | Temporary | Desktop onboarding + maybe `buzz-cli` later |
+| Demo `/demo/mint` | Delete | Real Google / Okta / Keycloak only |
+
+### Suggested integration shape
+
+```mermaid
+flowchart TB
+    subgraph desktop["desktop / mobile"]
+      UI["Continue with Google"]
+      KEY["Local nsec<br/>keyring + backup"]
+      WS["NIP-42 WebSocket"]
+    end
+
+    subgraph relay["buzz-relay"]
+      OIDC["OIDC verify + bind ticket"]
+      BIND["Verify bind event"]
+      DB["identity_links + membership"]
+      N42["Existing NIP-42 AUTH"]
+    end
+
+    UI --> OIDC
+    OIDC --> KEY
+    KEY --> BIND
+    BIND --> DB
+    KEY --> WS
+    WS --> N42
+    N42 --> DB
+```
+
+### Concrete PR slices (recommended order)
+
+1. **Schema** — migration: `identity_links(community_id, provider, subject, pubkey, email, linked_at)`; stop using bare `okta_user_id` long-term.
+2. **Library** — land `oidc` + ticket logic in `buzz-auth` (or `buzz-oidc`); unit tests with synthetic RS256 (as here).
+3. **Relay HTTP** — host-scoped `POST /auth/oidc/verify` + `POST /auth/oidc/bind` (narrow surface; no cookie session for EVENT/REQ).
+4. **Membership policy hook** (optional same PR or next) — after successful bind, apply invite / domain / SSO rules (see below).
+5. **Desktop** — onboarding button: system browser OIDC → deep link → sign bind → existing NIP-42 connect.
+6. **Delete** demo mint; enable Google/Okta only via operator config.
+
+### What *not* to merge from this POC
+
+- SQLite as production store (Buzz uses Postgres).
+- In-process ticket map without Redis/DB if multi-node.
+- Hard-coded community `"default"` — always take community from **request host**.
+- Replacing `buzz-auth` NIP-42 with the POC copy.
+
+### Upstream references (Buzz)
+
+- NIP-42: `crates/buzz-auth/src/nip42.rs`
+- Kind registry: `crates/buzz-core/src/kind.rs`
+- Tenant/host: multi-tenant docs + relay host resolution
+- Schema stub: `users.okta_user_id` in `migrations/0001_initial_schema.sql`
+- Membership enforcement: `BUZZ_REQUIRE_RELAY_MEMBERSHIP` / NIP-43
+- Invites: `buzz-relay` `invite_token` module
 
 ---
 
-## Success criteria (POC done)
+## Next proofs (not done here)
+
+This POC stopped at **crypto + link + NIP-42**. Three common follow-ons:
+
+### 1. Google UI (real social login UX)
+
+**Goal:** User clicks “Continue with Google” in desktop/mobile and ends with a bound key — no curl, no demo mint.
+
+| Work | Why |
+|------|-----|
+| Google Cloud OAuth client (Web + desktop redirect / loopback or custom scheme) | Real IdP |
+| Authorization Code + **PKCE** in desktop (Tauri) / mobile | No password grant |
+| Deep link or loopback callback into the app | Return `code` / tokens to client |
+| Server-side code exchange **or** pure public client + ID token to `/auth/oidc/verify` | Same verify path as POC |
+| UX: loading, cancel, error, “wrong Google account” | Product polish |
+| E2E: Playwright or manual checklist against a test Google project | Proof |
+
+**POC expansion (still isolated):** keep `buzz-sso-server`; add a tiny static page or Tauri shell that runs Google OIDC and calls the existing verify/bind APIs. Success = same DB row + NIP-42 without `/demo/mint`.
+
+**Effort (order of magnitude):** days for desktop loopback path; longer for polished mobile + multi-community client ids.
+
+---
+
+### 2. Recovery (lost device / reinstall)
+
+**Goal:** User can get back into their **same** npub (or a controlled rebind) using Google again — without the server holding the raw nsec forever.
+
+| Approach | What you prove | Cost / tradeoff |
+|----------|----------------|-----------------|
+| **A. Encrypted backup only** | User has NIP-49 / password backup; Google only re-proves `sub` for account linking UI | Lowest risk; recovery = restore backup, not Google alone |
+| **B. Server-assisted re-wrap** | After Google re-auth, server helps unlock a blob only that `sub` can re-request | Needs KMS design; threat model: IdP + server collusion |
+| **C. Custodial signing** | Server holds nsec; Google session ⇒ server signs NIP-42 | Easy UX, breaks Buzz sovereignty story |
+
+**Minimum recovery POC (recommended):**
+
+1. On first bind: client encrypts nsec (password or device key) → user saves backup file.
+2. On new machine: user restores backup **or** generates new key and **admin/old-key** rebind (no silent takeover — already enforced).
+3. Optional: Google re-auth shows “this Google is linked to pubkey X” so UX can guide restore.
+
+**Not a one-liner** — recovery is a product + threat-model decision, not just another HTTP route.
+
+---
+
+### 3. Full Buzz membership policy
+
+**Goal:** After bind, the user is (or is not) a **relay / community member** under real Buzz rules — not only a row in `identity_links`.
+
+Buzz already has separate concepts:
+
+| Mechanism | Role today |
+|-----------|------------|
+| NIP-42 AUTH | “I control this key” |
+| NIP-43 / `BUZZ_REQUIRE_RELAY_MEMBERSHIP` | “This key is on the relay membership list” |
+| Invites (`invite_token`, redeem flows) | How humans join closed communities |
+| Channel membership (NIP-29) | Access to a channel after relay admit |
+| `users.okta_user_id` stub | Intended enterprise link (unused in app code) |
+
+**What to build to *prove* policy:**
+
+```text
+OIDC bind succeeds
+    → policy engine decides:
+         - open community: auto-admit pubkey
+         - invite required: only if invite token matches email/sub
+         - SSO domain: only if email ends with @company.com
+         - deny: linked but not member (read-only wall / MembershipDenied UI)
+    → write NIP-43 membership / internal membership row as Buzz already does
+    → desktop can open community (same path as invite redeem)
+```
+
+| Work item | Proof |
+|-----------|--------|
+| Policy config per community (open / invite / domain allowlist) | Table or relay config |
+| Hook after `identity_links` insert | Calls existing membership admit API |
+| Integration test with membership **enforced** | Unlinked key cannot post; linked+admitted can |
+| Invite + SSO | Redeem invite only if Google email matches invitee |
+| Desktop `MembershipDenied` / pending states | UX matches current onboarding gates |
+
+**Isolated POC path:** extend `buzz-sso-server` with a fake `members` table + “require membership” flag that NIP-42 verify checks. **Buzz path:** call real membership after bind inside `buzz-relay` — don’t reimplement NIP-43 here long-term.
+
+**Effort:** medium — mostly wiring to existing Buzz admission, not inventing a new ACL system.
+
+---
+
+### Suggested sequencing
+
+```mermaid
+flowchart LR
+  A["✅ Done<br/>verify → bind → NIP-42"] --> B["Google UI<br/>real OIDC UX"]
+  A --> C["Membership policy<br/>admit after bind"]
+  B --> D["Desktop onboarding<br/>in Buzz monorepo"]
+  C --> D
+  D --> E["Recovery<br/>backup + re-link rules"]
+```
+
+1. **Membership hook** (high value for enterprise SSO; uses existing Buzz primitives).  
+2. **Google UI** (proves product path humans will use).  
+3. **Recovery** (only after key custody product choice is fixed).
+
+---
+
+## Success criteria (this POC — done)
 
 1. Invalid JWT rejected  
 2. Valid JWT + valid bind → row in SQLite  
