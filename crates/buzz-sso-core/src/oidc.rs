@@ -50,13 +50,28 @@ pub struct OidcConfig {
     pub issuer: String,
     /// Expected audience (`aud`) — OAuth client id.
     pub audience: String,
-    /// JWKS URL, e.g. `{issuer}/protocol/openid-connect/certs`.
+    /// JWKS URL for RS256 (real Google / Keycloak).
+    ///
+    /// Defaults:
+    /// - Keycloak-style: `{issuer}/protocol/openid-connect/certs`
+    /// - Google / emulate Google: `{issuer}/oauth2/v3/certs` when
+    ///   [`Self::google_like`] is used.
     pub jwks_url: String,
     /// How long to cache JWKS (default 1 hour in production use).
     pub jwks_cache_ttl: Duration,
+    /// If set, accept **HS256** ID tokens signed with this secret.
+    ///
+    /// Used by [vercel-labs/emulate](https://github.com/vercel-labs/emulate)
+    /// Google, which signs with the fixed secret `emulate-google-jwt-secret`
+    /// and publishes an empty JWKS. Real Google uses RS256 + JWKS instead.
+    pub hmac_secret: Option<String>,
 }
 
+/// HMAC secret used by `npx emulate --service google` (v0.9.x).
+pub const EMULATE_GOOGLE_JWT_SECRET: &str = "emulate-google-jwt-secret";
+
 impl OidcConfig {
+    /// Keycloak-style issuer + JWKS path.
     pub fn from_issuer(issuer: impl Into<String>, audience: impl Into<String>) -> Self {
         let issuer = issuer.into().trim_end_matches('/').to_string();
         let jwks_url = format!("{issuer}/protocol/openid-connect/certs");
@@ -65,6 +80,32 @@ impl OidcConfig {
             audience: audience.into(),
             jwks_url,
             jwks_cache_ttl: Duration::from_secs(3600),
+            hmac_secret: None,
+        }
+    }
+
+    /// Google OIDC shape (real or [emulate](https://github.com/vercel-labs/emulate)).
+    ///
+    /// - JWKS: `{issuer}/oauth2/v3/certs`
+    /// - When `use_emulate_hmac` is true, also accept HS256 with
+    ///   [`EMULATE_GOOGLE_JWT_SECRET`].
+    pub fn google_like(
+        issuer: impl Into<String>,
+        audience: impl Into<String>,
+        use_emulate_hmac: bool,
+    ) -> Self {
+        let issuer = issuer.into().trim_end_matches('/').to_string();
+        let jwks_url = format!("{issuer}/oauth2/v3/certs");
+        Self {
+            issuer,
+            audience: audience.into(),
+            jwks_url,
+            jwks_cache_ttl: Duration::from_secs(3600),
+            hmac_secret: if use_emulate_hmac {
+                Some(EMULATE_GOOGLE_JWT_SECRET.to_string())
+            } else {
+                None
+            },
         }
     }
 }
@@ -108,20 +149,29 @@ impl OidcVerifier {
         let header = decode_header(id_token)
             .map_err(|e| SsoError::InvalidToken(format!("header: {e}")))?;
 
-        if header.alg != Algorithm::RS256 {
-            return Err(SsoError::InvalidToken(format!(
-                "unsupported alg {:?}, only RS256",
-                header.alg
-            )));
-        }
+        let decoding_key = match header.alg {
+            Algorithm::RS256 => {
+                let kid = header
+                    .kid
+                    .ok_or_else(|| SsoError::InvalidToken("missing kid".into()))?;
+                self.decoding_key_for_kid(&kid).await?
+            }
+            Algorithm::HS256 => {
+                let secret = self.config.hmac_secret.as_deref().ok_or_else(|| {
+                    SsoError::InvalidToken(
+                        "HS256 token but no hmac_secret configured (emulate Google needs EMULATE_GOOGLE_JWT_SECRET)".into(),
+                    )
+                })?;
+                DecodingKey::from_secret(secret.as_bytes())
+            }
+            other => {
+                return Err(SsoError::InvalidToken(format!(
+                    "unsupported alg {other:?}, only RS256 or HS256"
+                )));
+            }
+        };
 
-        let kid = header
-            .kid
-            .ok_or_else(|| SsoError::InvalidToken("missing kid".into()))?;
-
-        let decoding_key = self.decoding_key_for_kid(&kid).await?;
-
-        let mut validation = Validation::new(Algorithm::RS256);
+        let mut validation = Validation::new(header.alg);
         validation.set_issuer(&[&self.config.issuer]);
         // We validate audience manually so both string/array forms work.
         validation.validate_aud = false;
@@ -311,6 +361,7 @@ pub mod test_keys {
                     audience: self.audience.clone(),
                     jwks_url: "static://test".into(),
                     jwks_cache_ttl: Duration::from_secs(3600),
+                    hmac_secret: None,
                 },
                 jwks: self.jwks_json(),
             }

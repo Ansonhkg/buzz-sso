@@ -26,7 +26,7 @@ pub use bind::{
 };
 pub use error::{Result, SsoError};
 pub use nip42::{generate_challenge, sign_auth_event, verify_auth_event};
-pub use oidc::{OidcClaims, OidcConfig, OidcVerifier};
+pub use oidc::{OidcClaims, OidcConfig, OidcVerifier, EMULATE_GOOGLE_JWT_SECRET};
 pub use store::{IdentityLink, IdentityStore};
 
 /// Default community id for single-tenant POC runs.

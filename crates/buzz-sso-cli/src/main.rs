@@ -1,10 +1,9 @@
 //! End-to-end POC client (no desktop UI).
 //!
 //! ```text
-//! buzz-sso poc --base-url http://127.0.0.1:8799
+//! buzz-sso poc              # demo mint → bind → NIP-42
+//! buzz-sso google-poc --id-token …  # external OIDC token → bind → NIP-42
 //! ```
-//!
-//! Runs: demo mint → verify → sign bind → bind → NIP-42 challenge → AUTH.
 
 use anyhow::{bail, Context, Result};
 use buzz_sso_core::bind::{sign_bind_event, BindTicket, KIND_SSO_BIND};
@@ -23,7 +22,7 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Commands {
-    /// Run the full verify → bind → NIP-42 proof against a local server.
+    /// Demo-mint path: mint → verify → bind → NIP-42.
     Poc {
         #[arg(long, default_value = "http://127.0.0.1:8799")]
         base_url: String,
@@ -31,7 +30,16 @@ enum Commands {
         sub: String,
         #[arg(long, default_value = "alice@example.com")]
         email: String,
-        /// Optional hex secret key; generates one if omitted.
+        #[arg(long, env = "BUZZ_SSO_NSEC_HEX")]
+        secret_key_hex: Option<String>,
+    },
+    /// Google / emulate path: given an ID token, verify → bind → NIP-42.
+    GooglePoc {
+        #[arg(long, default_value = "http://127.0.0.1:8799")]
+        base_url: String,
+        /// OIDC ID token from Google or vercel-labs/emulate.
+        #[arg(long, env = "BUZZ_SSO_ID_TOKEN")]
+        id_token: String,
         #[arg(long, env = "BUZZ_SSO_NSEC_HEX")]
         secret_key_hex: Option<String>,
     },
@@ -57,12 +65,25 @@ async fn main() -> Result<()> {
             sub,
             email,
             secret_key_hex,
-        } => run_poc(&base_url, &sub, &email, secret_key_hex).await?,
+        } => run_demo_poc(&base_url, &sub, &email, secret_key_hex).await?,
+        Commands::GooglePoc {
+            base_url,
+            id_token,
+            secret_key_hex,
+        } => run_token_poc(&base_url, &id_token, secret_key_hex).await?,
     }
     Ok(())
 }
 
-async fn run_poc(
+fn load_keys(secret_key_hex: Option<String>) -> Result<Keys> {
+    if let Some(hex_sk) = secret_key_hex {
+        Keys::parse(&hex_sk).context("parse secret key")
+    } else {
+        Ok(Keys::generate())
+    }
+}
+
+async fn run_demo_poc(
     base_url: &str,
     sub: &str,
     email: &str,
@@ -70,17 +91,11 @@ async fn run_poc(
 ) -> Result<()> {
     let http = reqwest::Client::new();
     let base = base_url.trim_end_matches('/');
+    let keys = load_keys(secret_key_hex)?;
 
-    let keys = if let Some(hex_sk) = secret_key_hex {
-        Keys::parse(&hex_sk).context("parse secret key")?
-    } else {
-        Keys::generate()
-    };
-
-    println!("== buzz-sso POC ==");
+    println!("== buzz-sso POC (demo mint) ==");
     println!("pubkey={}", keys.public_key().to_hex());
 
-    // 1. Mint demo ID token
     println!("\n[1/5] POST /demo/mint");
     let mint: serde_json::Value = http
         .post(format!("{base}/demo/mint"))
@@ -96,24 +111,49 @@ async fn run_poc(
         .to_string();
     println!("  id_token length={}", id_token.len());
 
-    // 2. Verify → bind ticket
+    complete_bind_and_nip42(&http, base, &keys, &id_token).await
+}
+
+async fn run_token_poc(
+    base_url: &str,
+    id_token: &str,
+    secret_key_hex: Option<String>,
+) -> Result<()> {
+    let http = reqwest::Client::new();
+    let base = base_url.trim_end_matches('/');
+    let keys = load_keys(secret_key_hex)?;
+
+    println!("== buzz-sso POC (external ID token / Google shape) ==");
+    println!("pubkey={}", keys.public_key().to_hex());
+    println!("id_token length={}", id_token.len());
+
+    complete_bind_and_nip42(&http, base, &keys, id_token).await
+}
+
+async fn complete_bind_and_nip42(
+    http: &reqwest::Client,
+    base: &str,
+    keys: &Keys,
+    id_token: &str,
+) -> Result<()> {
     println!("\n[2/5] POST /auth/oidc/verify");
     let verify: VerifyResponse = http
         .post(format!("{base}/auth/oidc/verify"))
         .json(&json!({ "id_token": id_token }))
         .send()
         .await?
-        .error_for_status()?
+        .error_for_status()
+        .context("verify failed — check issuer/audience/profile (emulate-google needs HS256 hmac)")?
         .json()
         .await?;
     println!(
-        "  ticket={} subject={} challenge_len={}",
+        "  ticket={} subject={} email={:?} challenge_len={}",
         verify.bind_ticket,
         verify.subject,
+        verify.email,
         verify.challenge.len()
     );
 
-    // 3. Sign bind event locally
     println!("\n[3/5] sign bind event (kind {KIND_SSO_BIND})");
     let ticket = BindTicket {
         ticket_id: verify.bind_ticket.clone(),
@@ -124,10 +164,9 @@ async fn run_poc(
         email: verify.email.clone(),
         expires_at_unix: verify.expires_at_unix,
     };
-    let bind_event = sign_bind_event(&keys, &ticket)?;
+    let bind_event = sign_bind_event(keys, &ticket)?;
     println!("  event_id={}", bind_event.id);
 
-    // 4. Submit bind
     println!("\n[4/5] POST /auth/oidc/bind");
     let bind: BindResponse = http
         .post(format!("{base}/auth/oidc/bind"))
@@ -146,7 +185,6 @@ async fn run_poc(
     println!("  linked pubkey={}", bind.pubkey);
     assert_eq!(bind.pubkey, keys.public_key().to_hex());
 
-    // 5. NIP-42 with same key
     println!("\n[5/5] NIP-42 challenge + AUTH");
     let ch: ChallengeResponse = http
         .post(format!("{base}/auth/nip42/challenge"))
@@ -155,7 +193,7 @@ async fn run_poc(
         .error_for_status()?
         .json()
         .await?;
-    let auth = sign_auth_event(&keys, &ch.challenge, &ch.relay_url)?;
+    let auth = sign_auth_event(keys, &ch.challenge, &ch.relay_url)?;
     assert_eq!(auth.kind, Kind::Authentication);
 
     let nip42: serde_json::Value = http
@@ -175,7 +213,6 @@ async fn run_poc(
         bail!("NIP-42 verify failed");
     }
 
-    // List links
     let links: serde_json::Value = http
         .get(format!("{base}/auth/oidc/links"))
         .send()
@@ -209,4 +246,3 @@ struct ChallengeResponse {
     challenge: String,
     relay_url: String,
 }
-

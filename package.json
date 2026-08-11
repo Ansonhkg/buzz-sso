@@ -1,0 +1,13 @@
+{
+  "name": "buzz-sso-local",
+  "private": true,
+  "description": "Local helpers for vercel-labs/emulate Google OIDC",
+  "scripts": {
+    "emulate:google": "emulate --service google --port 4002 --seed emulate.config.yaml",
+    "poc:google": "bash scripts/poc-google.sh",
+    "poc:demo": "bash scripts/poc.sh"
+  },
+  "devDependencies": {
+    "emulate": "0.9.0"
+  }
+}

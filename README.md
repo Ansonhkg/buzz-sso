@@ -176,9 +176,50 @@ cargo test -p buzz-sso-core
 ```
 
 `poc.sh` starts the server in **demo mode** (mints RS256 ID tokens itself),
-runs `buzz-sso poc`, and exits. That is the entire success criterion.
+runs `buzz-sso poc`, and exits.
 
-### Manual two-terminal flow
+### Google-shaped OIDC (vercel-labs/emulate)
+
+Uses [vercel-labs/emulate](https://github.com/vercel-labs/emulate) as a **local Google OIDC**
+IdP (authorization UI + ID tokens). No Google Cloud project, no network.
+
+```bash
+# one shot (starts emulate + server, runs OAuth → bind → NIP-42)
+./scripts/poc-google.sh
+
+# interactive: open the emulate "Sign in to Google" picker in a browser
+OPEN_BROWSER=1 ./scripts/poc-google.sh
+```
+
+| Piece | Value |
+|-------|--------|
+| Emulate | `http://localhost:4002` (`npx emulate@0.9.0 --service google`) |
+| Seed | [`emulate.config.yaml`](./emulate.config.yaml) |
+| Client id | `buzz-sso-poc.apps.googleusercontent.com` |
+| ID token alg | **HS256** with secret `emulate-google-jwt-secret` (empty JWKS) |
+| Server profile | `BUZZ_SSO_PROFILE=emulate-google` |
+
+Important: real Google uses **RS256 + JWKS**. Emulate Google uses **HS256** with a
+fixed secret and publishes `jwks_uri` with `keys: []`. The server’s `emulate-google`
+profile enables that HMAC path so the **same verify → bind → NIP-42** code runs.
+
+Manual two-process flow:
+
+```bash
+# terminal 1 — IdP
+./scripts/start-emulate-google.sh
+
+# terminal 2 — SSO server
+export BUZZ_SSO_ISSUER=http://localhost:4002
+export BUZZ_SSO_AUDIENCE=buzz-sso-poc.apps.googleusercontent.com
+export BUZZ_SSO_PROFILE=emulate-google
+export BUZZ_SSO_DEMO=false
+cargo run -p buzz-sso-server
+
+# terminal 3 — or just use ./scripts/poc-google.sh
+```
+
+### Demo mint (no IdP)
 
 ```bash
 # terminal 1

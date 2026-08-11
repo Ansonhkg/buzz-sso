@@ -1,0 +1,25 @@
+# Seed config for vercel-labs/emulate Google OIDC.
+# https://github.com/vercel-labs/emulate
+#
+#   npx emulate@0.9.0 --service google --port 4002 --seed emulate.config.yaml
+#
+# Notes:
+# - ID tokens are HS256 signed with fixed secret `emulate-google-jwt-secret`
+# - JWKS endpoint returns empty keys (use HMAC path in buzz-sso-server)
+# - Issuer becomes http://localhost:4002 (or http://127.0.0.1:4002 if you change base)
+
+google:
+  users:
+    - email: alice@example.com
+      name: Alice POC
+    - email: bob@acme.com
+      name: Bob Acme
+      hd: acme.com
+  oauth_clients:
+    - client_id: buzz-sso-poc.apps.googleusercontent.com
+      client_secret: buzz-sso-poc-secret
+      name: Buzz SSO POC
+      redirect_uris:
+        - http://127.0.0.1:8765/callback
+        - http://localhost:8765/callback
+        - http://127.0.0.1:8799/oauth/callback

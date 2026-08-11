@@ -5,4 +5,7 @@
 *.db
 *.db-*
 buzz-sso.db
+buzz-sso-*.db
 node_state/
+node_modules/
+package-lock.json

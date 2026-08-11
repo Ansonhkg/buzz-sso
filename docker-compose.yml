@@ -1,11 +1,14 @@
-# Optional Keycloak for real OIDC (not required for unit tests or demo mode).
+# Optional IdPs for local OIDC.
 #
-#   docker compose up -d
-#   open http://127.0.0.1:8180  (admin/admin)
+# Prefer Google-shaped path (no Docker for the IdP):
+#   ./scripts/start-emulate-google.sh   # npx vercel-labs/emulate
+#   ./scripts/poc-google.sh
 #
-# Then create realm `buzz-sso`, client `buzz-sso-poc`, and point the server at:
+# Keycloak alternative:
+#   docker compose up -d keycloak
 #   BUZZ_SSO_ISSUER=http://127.0.0.1:8180/realms/buzz-sso
 #   BUZZ_SSO_AUDIENCE=buzz-sso-poc
+#   BUZZ_SSO_PROFILE=keycloak
 #   BUZZ_SSO_DEMO=false
 
 services:

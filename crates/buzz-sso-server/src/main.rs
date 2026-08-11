@@ -39,7 +39,10 @@ struct Args {
     #[arg(long, env = "BUZZ_SSO_DATABASE", default_value = "sqlite:buzz-sso.db")]
     database: String,
 
-    /// OIDC issuer (Keycloak realm URL). Empty = demo mode (accepts only demo tokens via /demo/mint).
+    /// OIDC issuer. Empty = demo-only mode (use /demo/mint).
+    /// Examples:
+    /// - Keycloak: `http://127.0.0.1:8180/realms/buzz-sso`
+    /// - emulate Google: `http://127.0.0.1:4002`
     #[arg(long, env = "BUZZ_SSO_ISSUER", default_value = "")]
     issuer: String,
 
@@ -47,9 +50,21 @@ struct Args {
     #[arg(long, env = "BUZZ_SSO_AUDIENCE", default_value = "buzz-sso-poc")]
     audience: String,
 
-    /// JWKS URL override (default: {issuer}/protocol/openid-connect/certs)
+    /// JWKS URL override
     #[arg(long, env = "BUZZ_SSO_JWKS_URL", default_value = "")]
     jwks_url: String,
+
+    /// Issuer profile: `keycloak` | `google` | `emulate-google`
+    ///
+    /// - keycloak: JWKS at `{issuer}/protocol/openid-connect/certs`
+    /// - google: JWKS at `{issuer}/oauth2/v3/certs` (RS256)
+    /// - emulate-google: Google paths + HS256 secret for vercel-labs/emulate
+    #[arg(long, env = "BUZZ_SSO_PROFILE", default_value = "keycloak")]
+    profile: String,
+
+    /// HMAC secret for HS256 ID tokens (emulate Google default if empty and profile=emulate-google)
+    #[arg(long, env = "BUZZ_SSO_HMAC_SECRET", default_value = "")]
+    hmac_secret: String,
 
     /// Community id for single-tenant POC
     #[arg(long, env = "BUZZ_SSO_COMMUNITY", default_value = DEFAULT_COMMUNITY)]
@@ -96,11 +111,25 @@ async fn main() -> anyhow::Result<()> {
         info!("no OIDC issuer configured — use /demo/mint for local tokens");
         None
     } else {
-        let mut cfg = OidcConfig::from_issuer(&args.issuer, &args.audience);
+        let mut cfg = match args.profile.as_str() {
+            "google" => OidcConfig::google_like(&args.issuer, &args.audience, false),
+            "emulate-google" => OidcConfig::google_like(&args.issuer, &args.audience, true),
+            _ => OidcConfig::from_issuer(&args.issuer, &args.audience),
+        };
         if !args.jwks_url.is_empty() {
             cfg.jwks_url = args.jwks_url.clone();
         }
-        info!(issuer = %cfg.issuer, audience = %cfg.audience, jwks = %cfg.jwks_url, "OIDC configured");
+        if !args.hmac_secret.is_empty() {
+            cfg.hmac_secret = Some(args.hmac_secret.clone());
+        }
+        info!(
+            issuer = %cfg.issuer,
+            audience = %cfg.audience,
+            jwks = %cfg.jwks_url,
+            profile = %args.profile,
+            hmac = cfg.hmac_secret.is_some(),
+            "OIDC configured"
+        );
         Some(OidcVerifier::new(cfg))
     };
 
